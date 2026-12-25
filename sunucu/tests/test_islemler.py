@@ -69,6 +69,7 @@ def test_baskasinin_islemi_404_ve_listede_yok(istemci):
     kayit = istemci.post("/islemler", json=islem_a, headers=a).json()
     b, _, _, islem_b = hazirla(istemci, "berk")
     yol = f"/islemler/{kayit['id']}"
+    assert istemci.get(yol, headers=b).status_code == 404
     assert istemci.put(yol, json=islem_b, headers=b).status_code == 404
     assert istemci.delete(yol, headers=b).status_code == 404
     assert istemci.get("/islemler", headers=b).json() == []

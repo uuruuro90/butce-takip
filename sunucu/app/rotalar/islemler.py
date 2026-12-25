@@ -25,6 +25,11 @@ def listele(
     )
 
 
+@router.get("/{islem_id}", response_model=IslemCikti)
+def getir(islem_id: int, servis: ButceServisi = Depends(butce_servisi)):
+    return servis.islem_getir(islem_id)
+
+
 @router.post("", response_model=IslemCikti, status_code=201)
 def ekle(veri: IslemGirdi, servis: ButceServisi = Depends(butce_servisi)):
     return servis.islem_ekle(veri)

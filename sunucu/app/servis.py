@@ -150,6 +150,9 @@ class ButceServisi:
         sorgu = sorgu.order_by(Islem.tarih.desc(), Islem.id.desc())
         return list(self.db.scalars(sorgu.limit(boyut).offset((sayfa - 1) * boyut)))
 
+    def islem_getir(self, islem_id: int) -> Islem:
+        return self._islem(islem_id)
+
     def islem_ekle(self, veri: IslemGirdi) -> Islem:
         islem = Islem(**self._islem_alanlari(veri), kullanici_id=self.kullanici_id)
         self.db.add(islem)
