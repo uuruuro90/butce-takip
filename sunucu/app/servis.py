@@ -4,11 +4,20 @@ from datetime import date
 
 from fastapi import Depends, HTTPException
 from sqlalchemy import case, func, or_, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.bagimliliklar import mevcut_kullanici
-from app.modeller import HesapCikti, HesapGirdi, IslemGirdi, KategoriGirdi
-from app.orm_modeller import Hesap, Islem, Kategori, Kullanici
+from app.modeller import (
+    AylikRapor,
+    ButceGirdi,
+    HesapCikti,
+    HesapGirdi,
+    IslemGirdi,
+    KategoriGirdi,
+    KategoriOzeti,
+)
+from app.orm_modeller import Butce, Hesap, Islem, Kategori, Kullanici
 from app.veritabani import get_db
 
 
@@ -157,6 +166,112 @@ class ButceServisi:
     def islem_sil(self, islem_id: int) -> None:
         self.db.delete(self._islem(islem_id))
         self.db.commit()
+
+    # --- Bütçeler ---
+    def _butce(self, butce_id: int) -> Butce:
+        butce = self.db.get(Butce, butce_id)
+        if butce is None or butce.kullanici_id != self.kullanici_id:
+            raise bulunamadi("Bütçe")
+        return butce
+
+    def _butce_denetle(self, veri: ButceGirdi, haric_id: int | None = None):
+        kategori = self.db.get(Kategori, veri.kategori_id)
+        if kategori is None or kategori.kullanici_id not in (None, self.kullanici_id):
+            raise bulunamadi("Kategori")
+        if kategori.tur != "gider":
+            raise HTTPException(
+                status_code=422, detail="Bütçe yalnız gider kategorisine konur"
+            )
+        sorgu = select(Butce).where(
+            Butce.kullanici_id == self.kullanici_id,
+            Butce.kategori_id == veri.kategori_id,
+            Butce.ay == veri.ay,
+        )
+        var_olan = self.db.scalars(sorgu).first()
+        if var_olan and var_olan.id != haric_id:
+            raise HTTPException(status_code=409, detail="Bu ay için bütçe zaten var")
+
+    def _butceyi_kaydet(self, butce: Butce) -> Butce:
+        try:
+            self.db.commit()
+        except IntegrityError:  # veritabanındaki UNIQUE kısıtı
+            self.db.rollback()
+            raise HTTPException(
+                status_code=409, detail="Bu ay için bütçe zaten var"
+            ) from None
+        return butce
+
+    def butceleri_listele(self, ay: str) -> list[Butce]:
+        sorgu = select(Butce).where(
+            Butce.kullanici_id == self.kullanici_id, Butce.ay == ay
+        )
+        return list(self.db.scalars(sorgu.order_by(Butce.id)))
+
+    def butce_ekle(self, veri: ButceGirdi) -> Butce:
+        self._butce_denetle(veri)
+        butce = Butce(**veri.model_dump(), kullanici_id=self.kullanici_id)
+        self.db.add(butce)
+        return self._butceyi_kaydet(butce)
+
+    def butce_guncelle(self, butce_id: int, veri: ButceGirdi) -> Butce:
+        butce = self._butce(butce_id)
+        self._butce_denetle(veri, haric_id=butce.id)
+        for alan, deger in veri.model_dump().items():
+            setattr(butce, alan, deger)
+        return self._butceyi_kaydet(butce)
+
+    def butce_sil(self, butce_id: int) -> None:
+        self.db.delete(self._butce(butce_id))
+        self.db.commit()
+
+    # --- Aylık rapor ---
+    def aylik_rapor(self, ay: str) -> AylikRapor:
+        # Toplama işini veritabanı yapar: SUM + GROUP BY.
+        sorgu = (
+            select(
+                Kategori.id, Kategori.ad, Kategori.tur, func.sum(Islem.tutar_kurus)
+            )
+            .join(Islem, Islem.kategori_id == Kategori.id)
+            .where(
+                Islem.kullanici_id == self.kullanici_id,
+                Islem.tarih >= f"{ay}-01",
+                Islem.tarih <= f"{ay}-31",
+            )
+            .group_by(Kategori.id, Kategori.ad, Kategori.tur)
+        )
+        gelir = 0
+        harcamalar: dict[int, tuple[str, int]] = {}
+        for kategori_id, ad, tur, toplam in self.db.execute(sorgu):
+            if tur == "gelir":
+                gelir += toplam
+            else:
+                harcamalar[kategori_id] = (ad, toplam)
+        gider = sum(toplam for _, toplam in harcamalar.values())
+
+        sinirlar = {b.kategori_id: b.sinir_kurus for b in self.butceleri_listele(ay)}
+        ozetler = []
+        for kategori_id in sorted(set(harcamalar) | set(sinirlar)):
+            if kategori_id in harcamalar:
+                ad, harcanan = harcamalar[kategori_id]
+            else:
+                ad, harcanan = self.db.get(Kategori, kategori_id).ad, 0
+            sinir = sinirlar.get(kategori_id)
+            ozetler.append(
+                KategoriOzeti(
+                    kategori_id=kategori_id,
+                    ad=ad,
+                    harcanan_kurus=harcanan,
+                    sinir_kurus=sinir,
+                    yuzde=harcanan * 100 // sinir if sinir else None,
+                )
+            )
+        return AylikRapor(
+            ay=ay,
+            gelir_kurus=gelir,
+            gider_kurus=gider,
+            net_kurus=gelir - gider,
+            kategoriler=ozetler,
+        )
 
 
 def butce_servisi(

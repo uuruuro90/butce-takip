@@ -72,3 +72,40 @@ class IslemGirdi(TabanModel):
 
 class IslemCikti(IslemGirdi):
     id: int
+
+
+AY_KALIBI = r"^\d{4}-(0[1-9]|1[0-2])$"
+
+
+class ButceGirdi(TabanModel):
+    kategori_id: int
+    ay: str = Field(pattern=AY_KALIBI)
+    sinir_kurus: int = Field(gt=0, le=PARA_SINIRI)
+
+
+class ButceCikti(ButceGirdi):
+    id: int
+
+
+class KategoriOzeti(TabanModel):
+    kategori_id: int
+    ad: str
+    harcanan_kurus: int
+    sinir_kurus: int | None
+    yuzde: int | None
+
+
+class AylikRapor(TabanModel):
+    ay: str
+    gelir_kurus: int
+    gider_kurus: int
+    net_kurus: int
+    kategoriler: list[KategoriOzeti]
+
+
+class YonetimOzeti(TabanModel):
+    """Yalnız sayılar: kişisel veri yoktur."""
+
+    kullanici_sayisi: int
+    hesap_sayisi: int
+    islem_sayisi: int
